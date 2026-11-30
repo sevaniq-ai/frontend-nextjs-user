@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { Ticket, Sentiment, Priority } from '../lib/types';
+import { isLeaderExclusiveTicket } from '../lib/ticketGovernance';
 import {
   Search,
   Flame,
@@ -27,6 +28,7 @@ interface TicketQueueProps {
   onStatusFilterChange: (status: string) => void;
   searchQuery: string;
   onSearchChange: (query: string) => void;
+  isLeaderView?: boolean;
 }
 
 export const TicketQueue: React.FC<TicketQueueProps> = ({
@@ -37,6 +39,7 @@ export const TicketQueue: React.FC<TicketQueueProps> = ({
   onStatusFilterChange,
   searchQuery,
   onSearchChange,
+  isLeaderView = false,
 }) => {
   const getSentimentBadge = (sentiment: Sentiment) => {
     switch (sentiment) {
@@ -256,6 +259,11 @@ export const TicketQueue: React.FC<TicketQueueProps> = ({
 
                 <div className="flex items-center gap-1.5 flex-wrap mt-2">
                   {getChannelPill(t.tags)}
+                  {isLeaderView && isLeaderExclusiveTicket(t) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold">
+                      Tier 2 • Leader
+                    </span>
+                  )}
                   {t.workspaceName && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-semibold">
                       <span className="w-1.5 h-1.5 rounded-full bg-indigo-600" />

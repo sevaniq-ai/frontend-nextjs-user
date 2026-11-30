@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Ticket, Message, TicketStatus } from '../lib/types';
+import { isLeaderExclusiveTicket } from '../lib/ticketGovernance';
 import {
   Send,
   Lock,
@@ -43,6 +44,8 @@ interface TicketDetailProps {
   composerText: string;
   onComposerTextChange: (text: string) => void;
   onOpenTransferModal?: () => void;
+  onEscalateToLeader?: (ticketId: string, reason: string) => Promise<void>;
+  isLeaderView?: boolean;
   openTicketTabs?: Ticket[];
   onSelectTicketTab?: (ticket: Ticket) => void;
   onCloseTicketTab?: (ticketId: string) => void;
@@ -59,6 +62,8 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
   composerText,
   onComposerTextChange,
   onOpenTransferModal,
+  onEscalateToLeader,
+  isLeaderView = false,
   openTicketTabs,
   onSelectTicketTab,
   onCloseTicketTab,
@@ -72,6 +77,9 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
   const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
   const [isResolveModalOpen, setIsResolveModalOpen] = useState(false);
   const [resolveNotesInput, setResolveNotesInput] = useState('');
+  const [isEscalateModalOpen, setIsEscalateModalOpen] = useState(false);
+  const [escalateReasonInput, setEscalateReasonInput] = useState('');
+  const [isEscalating, setIsEscalating] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -384,6 +392,13 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
 
         {/* Status & Pod Actions */}
         <div className="flex items-center gap-2.5">
+          {isLeaderView && ticket && isLeaderExclusiveTicket(ticket) && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold">
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
+              <span>Tier 2 • Leader Escalation</span>
+            </span>
+          )}
+
           {onOpenTransferModal && (
             <button
               type="button"
@@ -394,6 +409,21 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
             >
               <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-600" />
               <span>{ticket?.workspaceName || 'Transfer Pod'}</span>
+            </button>
+          )}
+
+          {onEscalateToLeader && ticket && !isLeaderExclusiveTicket(ticket) && (
+            <button
+              type="button"
+              onClick={() => {
+                setEscalateReasonInput('');
+                setIsEscalateModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              title="Escalate this ticket beyond Tier-1 SOP to Pod Leader"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
+              <span>Escalate to Leader</span>
             </button>
           )}
 
@@ -1162,6 +1192,84 @@ export const TicketDetail: React.FC<TicketDetailProps> = ({
               >
                 <Check className="w-4 h-4" />
                 <span>Konfirmasi Masalah Selesai</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Escalate to Pod Leader Modal */}
+      {isEscalateModalOpen && ticket && onEscalateToLeader && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in duration-150"
+          onClick={() => !isEscalating && setIsEscalateModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden p-6 relative animate-in zoom-in-95 duration-150 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 shrink-0 shadow-2xs">
+                <ShieldAlert className="w-5 h-5 text-amber-600" />
+              </div>
+              <div className="flex-1 pr-6">
+                <h3 className="text-base font-bold text-slate-900">
+                  Escalate Ticket #{ticket.ticketNumber} to Pod Leader
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Moves this case out of the frontline Tier-1 queue into Pod Leader review with an internal audit note.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isEscalating}
+                onClick={() => setIsEscalateModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Escalation Reason <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                value={escalateReasonInput}
+                onChange={(e) => setEscalateReasonInput(e.target.value)}
+                placeholder="e.g., Customer rejected standard SOP compensation and requested Tier-2 management review or cross-pod transfer."
+                className="w-full text-xs p-3 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-amber-500 text-slate-900 leading-relaxed font-medium"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isEscalating}
+                onClick={() => setIsEscalateModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isEscalating || !escalateReasonInput.trim()}
+                onClick={async () => {
+                  setIsEscalating(true);
+                  try {
+                    await onEscalateToLeader(ticket.id, escalateReasonInput.trim());
+                    setIsEscalateModalOpen(false);
+                  } finally {
+                    setIsEscalating(false);
+                  }
+                }}
+                className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-40 transition-colors shadow-xs cursor-pointer flex items-center gap-1.5"
+              >
+                <ShieldAlert className="w-4 h-4" />
+                <span>{isEscalating ? 'Escalating...' : 'Confirm Escalation'}</span>
               </button>
             </div>
           </div>

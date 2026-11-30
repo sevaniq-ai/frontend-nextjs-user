@@ -700,6 +700,29 @@ export async function transferTicketPod(
   }
 }
 
+export async function escalateTicketToLeader(
+  ticketId: string,
+  reason: string,
+  actorId?: string,
+  actorName?: string,
+): Promise<{ success: boolean; ticket?: Ticket; error?: string }> {
+  try {
+    const res = await authFetch(`${API_BASE_URL}/tickets/${ticketId}/escalate-leader`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason, actorId, actorName }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      return { success: false, error: err.message || 'Failed to escalate ticket to Pod Leader.' };
+    }
+    const data = await res.json();
+    return { success: true, ticket: data };
+  } catch {
+    return { success: false, error: 'Network error.' };
+  }
+}
+
 export async function setupMultiPodV2(payload: {
   identifier: string;
   organizationName?: string;

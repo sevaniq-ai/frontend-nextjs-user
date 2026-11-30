@@ -17,6 +17,7 @@ import {
   createTicket,
   createMessage,
   updateTicketStatus,
+  escalateTicketToLeader,
   fetchMyWorkspace,
   purgeWorkspaceOnLogout,
   checkMemberStatus,
@@ -24,6 +25,11 @@ import {
   fetchOrganizationPods,
 } from '../../lib/api';
 import { getSession, setSession, logoutUser, UserSession } from '../../lib/auth';
+import {
+  isFrontlineMemberSession,
+  isLeaderExclusiveTicket,
+  isPodLeaderSession,
+} from '../../lib/ticketGovernance';
 import { Navbar } from '../../components/Navbar';
 import { TicketQueue } from '../../components/TicketQueue';
 import { TicketDetail } from '../../components/TicketDetail';
@@ -59,6 +65,11 @@ export default function DashboardPage() {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isCreatePodModalOpen, setIsCreatePodModalOpen] = useState(false);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  const [escalationNotice, setEscalationNotice] = useState<string | null>(null);
+
+  // Canonical Tier-1 Member vs Tier-2 Pod Leader roles
+  const isLeaderUser = isPodLeaderSession(user, workspace);
+  const isMemberUser = isFrontlineMemberSession(user, workspace);
 
   // Multi-Pod Enterprise State
   const [pods, setPods] = useState<PodInfo[]>([]);
@@ -155,33 +166,18 @@ export default function DashboardPage() {
     };
   }, [router]);
 
-  // Load Tickets (Filtered by Status, Search, and Selected Pod)
+  // Load Tickets (Filtered by Status, Search, Selected Pod, and Tier-1 Member isolation)
   const loadTickets = useCallback(async () => {
-    const isMember = Boolean(user?.isGuestMember) || Boolean(user?.workspaceId);
-    const data = await fetchTickets(statusFilter, searchQuery, isMember, selectedPodId);
-    const filtered = isMember
-      ? data.filter(
-          (t) =>
-            t.ticketNumber !== 1003 &&
-            !t.tags?.includes('vip-escalation') &&
-            !t.title.toLowerCase().includes('vip escalation') &&
-            !t.title.toLowerCase().includes('saml sso') &&
-            !t.title.toLowerCase().includes('okta'),
-        )
+    if (!user) return;
+    const data = await fetchTickets(statusFilter, searchQuery, isMemberUser, selectedPodId);
+    const filtered = isMemberUser
+      ? data.filter((t) => !isLeaderExclusiveTicket(t))
       : data;
 
     setTickets(filtered);
     if (!selectedTicket && filtered.length > 0) {
       setSelectedTicket(filtered[0]);
-    } else if (
-      selectedTicket &&
-      isMember &&
-      (selectedTicket.ticketNumber === 1003 ||
-        selectedTicket.tags?.includes('vip-escalation') ||
-        selectedTicket.title.toLowerCase().includes('vip escalation') ||
-        selectedTicket.title.toLowerCase().includes('saml sso') ||
-        selectedTicket.title.toLowerCase().includes('okta'))
-    ) {
+    } else if (selectedTicket && isMemberUser && isLeaderExclusiveTicket(selectedTicket)) {
       setSelectedTicket(filtered[0] || null);
     }
 
@@ -189,7 +185,7 @@ export default function DashboardPage() {
       if (prev.length > 0) return prev;
       return filtered.slice(0, 3);
     });
-  }, [statusFilter, searchQuery, selectedTicket, selectedPodId, user]);
+  }, [statusFilter, searchQuery, selectedTicket, selectedPodId, user, isMemberUser]);
 
   useEffect(() => {
     let cancelled = false;
@@ -233,15 +229,34 @@ export default function DashboardPage() {
 
       // Listen for newly created tickets
       socket.on('ticket:created', (newTicket: Ticket) => {
+        const currentSession = getSession();
+        const isCurrentMember = isFrontlineMemberSession(currentSession);
+        if (isCurrentMember && isLeaderExclusiveTicket(newTicket)) return;
         setTickets((prev) => [newTicket, ...prev.filter((t) => t.id !== newTicket.id)]);
       });
 
-      // Listen for ticket updates
-      socket.on('ticket:updated', (updatedTicket: Ticket) => {
-        setTickets((prev) =>
-          prev.map((t) => (t.id === updatedTicket.id ? { ...t, ...updatedTicket } : t)),
-        );
+      // Listen for ticket updates & escalations
+      const applyTicketUpdate = (updatedTicket: Ticket) => {
+        const currentSession = getSession();
+        const isCurrentMember = isFrontlineMemberSession(currentSession);
+        if (isCurrentMember && isLeaderExclusiveTicket(updatedTicket)) {
+          setTickets((prev) => prev.filter((t) => t.id !== updatedTicket.id));
+          setOpenTicketTabs((prev) => prev.filter((t) => t.id !== updatedTicket.id));
+          setSelectedTicket((prev) => (prev?.id === updatedTicket.id ? null : prev));
+          return;
+        }
+        setTickets((prev) => {
+          const exists = prev.some((t) => t.id === updatedTicket.id);
+          return exists
+            ? prev.map((t) => (t.id === updatedTicket.id ? { ...t, ...updatedTicket } : t))
+            : [updatedTicket, ...prev];
+        });
         setSelectedTicket((prev) => (prev?.id === updatedTicket.id ? { ...prev, ...updatedTicket } : prev));
+      };
+
+      socket.on('ticket:updated', applyTicketUpdate);
+      socket.on('ticket:escalated', (payload: { ticket: Ticket }) => {
+        if (payload?.ticket) applyTicketUpdate(payload.ticket);
       });
 
       // Listen for cross-pod ticket transfer
@@ -698,6 +713,34 @@ export default function DashboardPage() {
     window.location.href = '/';
   };
 
+  const handleEscalateToLeader = async (ticketId: string, reason: string) => {
+    const res = await escalateTicketToLeader(
+      ticketId,
+      reason,
+      user?.id,
+      user?.fullName || user?.username,
+    );
+    if (!res.success) {
+      setEscalationNotice(res.error || 'Failed to escalate ticket to Pod Leader.');
+      setTimeout(() => setEscalationNotice(null), 5000);
+      return;
+    }
+
+    const updated = res.ticket;
+    if (isMemberUser) {
+      setTickets((prev) => {
+        const remaining = prev.filter((t) => t.id !== ticketId);
+        setSelectedTicket((cur) => (cur?.id === ticketId ? remaining[0] || null : cur));
+        return remaining;
+      });
+      setOpenTicketTabs((prev) => prev.filter((t) => t.id !== ticketId));
+      setEscalationNotice(
+        `Ticket #${updated?.ticketNumber || ''} escalated to Pod Leader queue.`,
+      );
+      setTimeout(() => setEscalationNotice(null), 5000);
+    }
+  };
+
   // Render Helpdesk Workspace matching dashboard.jpg for all roles
   return (
     <div className="min-h-screen bg-white flex flex-col font-sans">
@@ -717,6 +760,19 @@ export default function DashboardPage() {
         industry={industry}
       />
 
+      {escalationNotice && (
+        <div className="bg-amber-50 border-b border-amber-200 px-6 py-2 text-xs font-semibold text-amber-900 flex items-center justify-between">
+          <span>{escalationNotice}</span>
+          <button
+            type="button"
+            onClick={() => setEscalationNotice(null)}
+            className="text-amber-700 hover:text-amber-950 font-bold cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <div className="flex-1 flex overflow-hidden">
         {/* Panel 1: Left Ticket Queue */}
         <TicketQueue
@@ -727,6 +783,7 @@ export default function DashboardPage() {
           onStatusFilterChange={setStatusFilter}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
+          isLeaderView={isLeaderUser}
         />
 
         {/* Panel 2: Middle Ticket Timeline & Resolution Hub */}
@@ -738,7 +795,9 @@ export default function DashboardPage() {
           collisionAgent={collisionAgent}
           composerText={composerText}
           onComposerTextChange={handleComposerChange}
-          onOpenTransferModal={() => setIsTransferModalOpen(true)}
+          onOpenTransferModal={isLeaderUser ? () => setIsTransferModalOpen(true) : undefined}
+          onEscalateToLeader={isMemberUser ? handleEscalateToLeader : undefined}
+          isLeaderView={isLeaderUser}
           openTicketTabs={openTicketTabs}
           onSelectTicketTab={handleSelectTicketTab}
           onCloseTicketTab={handleCloseTicketTab}
