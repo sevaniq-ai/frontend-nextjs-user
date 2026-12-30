@@ -96,7 +96,7 @@ flowchart TD
 
 ### Prerequisites
 * [Node.js](https://nodejs.org) (v18.0 or newer)
-* [Sevaniq Core API](https://github.com/sevaniq-ai/sevaniq-core) running on `http://localhost:4000`
+* [Sevaniq Core API](https://github.com/sevaniq-ai/backend-nestjs) running on `http://localhost:4000`
 
 ### 1. Configure Environment Variables
 Copy `.env.example` to create your local environment file:
